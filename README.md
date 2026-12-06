@@ -28,16 +28,12 @@ A small payment api which users can register, login, make payment or see their p
 
 ### Where to find each topic
 
-- **Error handling:** the risky part is the gateway call in `PaymentService::pay`. If it throws, I catch it, mark the payment `failed` and return a 502, so the user gets a clear answer instead of a crash. Anything unexpected becomes a plain "Server Error" 500 with no internals. `bootstrap/app.php` makes sure API errors are always JSON and never a redirect. `PaymentTest` has a test for the 500 case.
-- **Error logging:** logs go to `storage/logs/laravel.log`. `AssignRequestId` (`app/Http/Middleware`) gives every API request an id, adds it to every log line and returns it in the `X-Request-Id` header, so one customer request can be traced. `PaymentService::logOutcome` writes one line per payment outcome (payment id, user id, status, failure reason, amount, currency, idempotency key), and gateway failures log at error level with the exception class. `AuthController::login` logs failed logins with a hash of the email plus the IP. I deliberately keep passwords, payment tokens and card data out of the logs.
-- **Idempotency:** a replay returns the original payment. If the stored payment for that key has a different amount than the new request, the API returns 422 (`IdempotencyKeyReusedException`) instead of silently returning the old payment. The check is in `PaymentService::assertSameAmount`.
-- **Database credentials:** they live in `.env`, which is git-ignored. Laravel's config and `docker-compose.yml` both read from it. `.env.example` only has throwaway local values.
-- **Password check:** `Hash::check` in `AuthController::login` compares the password. The hashing itself happens on write through the `hashed` cast in `app/Models/User.php`, so no controller ever hashes by hand.
-- **Who the user is:** every protected request carries a Sanctum bearer token, and `$request->user()` gives me the owner. Payments are always read through `$user->payments()`, so a user can never see someone else's.
-- **Endpoints and protection:** all routes are in `routes/api.php`. `register` and `login` are public but rate limited. Everything else sits behind `auth:sanctum`.
-- **Database access:** I use Eloquent, which binds parameters for me. There is no raw SQL and no string-built queries.
-- **Tests:** `tests/Feature/AuthTest.php` and `tests/Feature/PaymentTest.php`. Between them they cover login, logout, validation, idempotent retries and the failure paths.
-- **Dependencies and CI:** `.github/dependabot.yml` keeps dependencies updated, and the workflow in `.github/workflows` runs the checks.
+- **Error handling and logging:** `PaymentService::pay` (gateway `catch`, `logOutcome`), `AssignRequestId` middleware, `bootstrap/app.php`. Passwords and payment tokens are never logged.
+- **Database credentials:** `.env` (git-ignored), read by Laravel and `docker-compose.yml`.
+- **Login and permissions:** `AuthController::login` (`Hash::check`), Sanctum tokens, payments always read through `$user->payments()`.
+- **Endpoints and protection:** `routes/api.php`. `register` and `login` are public, everything else needs `auth:sanctum`.
+- **Database access:** Eloquent with bound parameters, no raw SQL.
+- **Tests and CI:** `tests/Feature`, `.github/workflows`, Dependabot.
 
 ### Known weak spots
 
