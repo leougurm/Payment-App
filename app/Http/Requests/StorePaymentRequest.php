@@ -7,7 +7,7 @@ use Illuminate\Foundation\Http\FormRequest;
 
 class StorePaymentRequest extends FormRequest
 {
-    private const CURRENCIES = ['EUR', 'USD', 'GBP', 'TRY'];
+    private const CURRENCIES = ['EUR'];
 
      protected function prepareForValidation(): void
     {
