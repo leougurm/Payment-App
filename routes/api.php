@@ -11,6 +11,6 @@ Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
 
-    Route::post('/payments', [PaymentController::class, 'store']);
+    Route::post('/payments', [PaymentController::class, 'store'])->middleware('throttle:30,1');
     Route::get('/payments/{id}', [PaymentController::class, 'show'])->whereNumber('id');
 });

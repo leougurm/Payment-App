@@ -42,7 +42,7 @@ class AuthController extends Controller
 
         return response()->json([
             'token' => $user->createToken('api')->plainTextToken
-        ], 201);
+        ]);
     }
 
     public function logout(Request $request): Response

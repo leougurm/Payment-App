@@ -42,6 +42,15 @@ class AuthTest extends TestCase
 
     public function test_login_with_correct_password_returns_token(): void
     {
+        User::factory()->create(['email' => 'ok@example.com', 'password' => 'password123']);
+
+        $this->postJson('/api/login', ['email' => 'ok@example.com', 'password' => 'password123'])
+            ->assertOk()
+            ->assertJsonStructure(['token']);
+    }
+
+    public function test_login_failures_are_indistinguishable(): void
+    {
 
         User::factory()->create(['email' => 'leo@example.com', 'password' => 'password123']);
 
@@ -57,9 +66,17 @@ class AuthTest extends TestCase
     {
         $user = User::factory()->create();
         $token = $user->createToken('api')->plainTextToken;
+        $user->createToken('other-device');
 
         $this->withToken($token)->postJson('/api/logout')->assertNoContent();
 
-        $this->assertDatabaseCount('personal_access_tokens', 0);
+        // Only the token used for the request is revoked; other sessions survive.
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+        $this->assertDatabaseMissing('personal_access_tokens', ['name' => 'api']);
+    }
+
+    public function test_logout_requires_authentication(): void
+    {
+        $this->postJson('/api/logout')->assertUnauthorized();
     }
 }

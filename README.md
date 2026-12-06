@@ -1,58 +1,112 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Small Payment API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+A small payment api which users can register, login, make payment or see their payment.
 
-## About Laravel
+## Features
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+- Laravel Sanctum for authentication(register, login, logout).
+- `POST /api/payments` charges through a `PaymentGateway` interface. There is a mock gateway.
+- Idempotency via the `Idempotency-Key` header, scoped per user. Concurrent duplicates are guarded by a unique constraint.
+- Payments are only visible to the user who created them.
+- Rate limiting on `register` (10/min), `login` (5/min) and `POST /api/payments` (30/min).
+- Runs in Docker (PHP-FPM, nginx, MariaDB).
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Tech Spec
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- Docker
+- PHP-FPM
+- Nginx
+- MariaDB
 
-## Learning Laravel
+## Request walkthrough (`POST /api/payments`)
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+- **Request comes in:** `routes/api.php` sends it to `PaymentController::store`, behind `auth:sanctum`.
+- **Validation:** `StorePaymentRequest` checks the body and requires an `Idempotency-Key` header. The amount is an integer in minor units (1230 means 12.30), so there are no decimal problems.
+- **Logic and database:** `PaymentService::pay` looks for an earlier payment with the same key. If there is none, it saves the payment as `pending`, calls the gateway, then saves the final status.
+- **Mock gateway:** the `payment_token` decides the result: `tok_success`, `tok_declined`, `tok_insufficient_funds`, anything else is invalid.
+- **Response goes out:** `PaymentResource` shapes the JSON, and `PaymentController::statusFor` picks the HTTP status.
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+### Where to find each topic
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+- **Error handling and logging:** `PaymentService::pay` (gateway `catch`, `logOutcome`), `AssignRequestId` middleware, `bootstrap/app.php`. Passwords and payment tokens are never logged.
+- **Database credentials:** `.env` (git-ignored), read by Laravel and `docker-compose.yml`.
+- **Login and permissions:** `AuthController::login` (`Hash::check`), Sanctum tokens, payments always read through `$user->payments()`.
+- **Endpoints and protection:** `routes/api.php`. `register` and `login` are public, everything else needs `auth:sanctum`.
+- **Database access:** Eloquent with bound parameters, no raw SQL.
+- **Tests and CI:** `tests/Feature`, `.github/workflows`, Dependabot.
 
-## Agentic Development
+### Known weak spots
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+- No DB transaction around insert and charge, on purpose: the `pending` row must be committed before the gateway call. If the process dies in between, the payment stays `pending` and that key returns 409 until it is cleaned up. A timeout job would fix this.
+- A gateway timeout is recorded as `failed`, but the charge might have succeeded at the provider. A real integration should send the idempotency key to the gateway and re-check status.
+- The idempotency check only compares the amount. Reusing a key with a different payment token still returns the original payment. Comparing the token too would need a token hash stored on the payment.
+- Sanctum tokens never expire. If wanted we can put expiration and people should login again.
+- `.env.example` has development defaults (`APP_DEBUG=true`); production must set `APP_DEBUG=false`.
 
-```bash
-composer require laravel/boost --dev
+### Future improvements
 
-php artisan boost:install
+Not built, but this is where I would take it next. The queue could be RabbitMQ (or Kafka for events).
+
+- **Charge in the background.** Right now the gateway is called inside the request. I would save the payment as `pending`, put a "charge this payment" job on a queue and return 202. A worker does the charge, and the client checks `GET /api/payments/{id}`.
+- **Retries and stuck payments.** Gateway failures would be retried with a delay and end up in a dead-letter queue if they keep failing. A delayed job would also check old `pending` payments with the provider, which fixes the stuck `pending` problem above.
+- **Provider webhooks.** The endpoint would only check the signature, queue the event and answer quickly. A worker updates the payment, and a repeated webhook does no harm.
+- **Events after a payment.** When a payment succeeds or fails, publish an event (receipts, invoices, notifications, analytics). To avoid saving the status but losing the event, I would write the event to an outbox table in the same transaction and publish it from there.
+- **Smaller things:** support more currencies (each has its own number of decimals) and compare a token hash for idempotency, expire Sanctum tokens, and send logs as JSON to a central place with alerts.
+
+## Run it
+
+```sh
+cp .env.example .env      # works as-is for local Docker; the passwords in it are throwaway dev values
+docker compose up -d --build
+docker compose exec payment-api composer install
+docker compose exec payment-api php artisan key:generate
+docker compose exec payment-api php artisan migrate
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+The API is served at `http://localhost:8002`. MariaDB is exposed on host port `3308`.
 
-## Contributing
+Run the tests (they use in-memory SQLite):
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+```sh
+docker compose exec payment-api php artisan test
+```
 
-## Code of Conduct
+## Endpoints
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+All requests should send `Accept: application/json`. Every route except `register` and `login` needs `Authorization: Bearer <token>`.
 
-## Security Vulnerabilities
+| Method | Path                | Auth | Description                                   |
+|--------|---------------------|------|-----------------------------------------------|
+| POST   | `/api/register`     | no   | Create a user. Returns the user and a token.  |
+| POST   | `/api/login`        | no   | Returns a token.                              |
+| POST   | `/api/logout`       | yes  | Revokes the current token (204).              |
+| POST   | `/api/payments`     | yes  | Create a payment. Requires `Idempotency-Key`. |
+| GET    | `/api/payments/{id}`| yes  | Show one of your own payments.                |
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+### Create a payment
 
-## License
+```sh
+curl -X POST http://localhost:8002/api/payments \
+  -H "Authorization: Bearer <token>" \
+  -H "Accept: application/json" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 550e8400-e29b-41d4-a716-446655440000" \
+  -d '{"amount": 1230, "currency": "EUR", "payment_token": "tok_success"}'
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+- `amount`: integer in minor units (1230 = 12.30), from 1 to 100,000,000.
+- `currency`: only `EUR` for now (case-insensitive). Adding a currency means adding it to `StorePaymentRequest::CURRENCIES`.
+- `payment_token`: token from the gateway.
+- `Idempotency-Key` header: required, up to 100 characters. Use a new UUID per payment and reuse it only to retry the same payment.
+
+## Mock gateway tokens
+
+| `payment_token`          | Result                              |
+|--------------------------|-------------------------------------|
+| `tok_success`            | Succeeds                            |
+| `tok_declined`           | Fails with `card_declined`          |
+| `tok_insufficient_funds` | Fails with `insufficient_funds`     |
+| anything else            | Fails with `invalid_payment_token`  |
+
+To use a real provider, implement `App\Services\Gateway\PaymentGateway` and change the binding in `AppServiceProvider`.
+
