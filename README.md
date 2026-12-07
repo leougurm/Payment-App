@@ -9,7 +9,6 @@ A small payment api which users can register, login, make payment or see their p
 - Idempotency via the `Idempotency-Key` header, scoped per user. Concurrent duplicates are guarded by a unique constraint.
 - Payments are only visible to the user who created them.
 - Rate limiting on `register` (10/min), `login` (5/min) and `POST /api/payments` (30/min).
-- Runs in Docker (PHP-FPM, nginx, MariaDB).
 
 ## Tech Spec
 
@@ -25,15 +24,6 @@ A small payment api which users can register, login, make payment or see their p
 - **Logic and database:** `PaymentService::pay` looks for an earlier payment with the same key. If there is none, it saves the payment as `pending`, calls the gateway, then saves the final status.
 - **Mock gateway:** the `payment_token` decides the result: `tok_success`, `tok_declined`, `tok_insufficient_funds`, anything else is invalid.
 - **Response goes out:** `PaymentResource` shapes the JSON, and `PaymentController::statusFor` picks the HTTP status.
-
-### Where to find each topic
-
-- **Error handling and logging:** `PaymentService::pay` (gateway `catch`, `logOutcome`), `AssignRequestId` middleware, `bootstrap/app.php`. Passwords and payment tokens are never logged.
-- **Database credentials:** `.env` (git-ignored), read by Laravel and `docker-compose.yml`.
-- **Login and permissions:** `AuthController::login` (`Hash::check`), Sanctum tokens, payments always read through `$user->payments()`.
-- **Endpoints and protection:** `routes/api.php`. `register` and `login` are public, everything else needs `auth:sanctum`.
-- **Database access:** Eloquent with bound parameters, no raw SQL.
-- **Tests and CI:** `tests/Feature`, `.github/workflows`, Dependabot.
 
 ### Known weak spots
 
