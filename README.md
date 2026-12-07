@@ -65,7 +65,7 @@ docker compose exec payment-api php artisan migrate
 
 The API is served at `http://localhost:8002`. MariaDB is exposed on host port `3308`.
 
-Run the tests (they use in-memory SQLite):
+Run the tests (they use the `payments_test` database in the same MariaDB container):
 
 ```sh
 docker compose exec payment-api php artisan test
