@@ -217,6 +217,8 @@ class PaymentTest extends TestCase
         $this->actingAs($this->user, 'sanctum');
 
         $this->getJson("/api/payments/{$own->id}")->assertOk()->assertJsonPath('data.id', $own->id);
-        $this->getJson("/api/payments/{$others->id}")->assertNotFound();
+        $this->getJson("/api/payments/{$others->id}")
+            ->assertNotFound()
+            ->assertExactJson(['message' => 'Resource not found.']);
     }
 }
